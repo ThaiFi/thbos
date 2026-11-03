@@ -737,7 +737,7 @@ mod tests {
         storage::{ContractStorage, StorageCtx, hashmap::HashMapStorageProvider},
         test_util::{FeeAmmSetup, TIP20Setup, TIP403Setup, with_storage},
         tip_fee_manager::TIPFeeAMMError,
-        tip20::TIP20Error,
+        tip20::{ITIP20, TIP20Error, validate_fee_currency},
     };
     use tempo_primitives::test_utils::actors;
     use test_case::test_case;
@@ -799,12 +799,12 @@ mod tests {
     }
 
     #[test]
-    fn test_mint_burn_reject_non_usd_tokens() -> eyre::Result<()> {
+    fn test_mint_burn_reject_non_iso_tokens() -> eyre::Result<()> {
         let mut storage = HashMapStorageProvider::new(1);
         let admin = Address::random();
         StorageCtx::enter(&mut storage, || {
-            let eur = TIP20Setup::create("EuroToken", "EUR", admin)
-                .currency("EUR")
+            let fake = TIP20Setup::create("FakeToken", "FAKE", admin)
+                .currency("NOTISO")
                 .apply()?
                 .address();
             let usd = TIP20Setup::create("USDToken", "USD", admin)
@@ -812,7 +812,8 @@ mod tests {
                 .address();
             let mut amm = TipFeeManager::new();
 
-            for (user_token, validator_token) in [(eur, usd), (usd, eur)] {
+            // THBOS: a non-ISO 4217 currency is rejected on both sides of the pool
+            for (user_token, validator_token) in [(fake, usd), (usd, fake)] {
                 assert_eq!(
                     amm.mint(admin, user_token, validator_token, U256::from(1000), admin),
                     Err(TIP20Error::invalid_currency().into())
@@ -908,6 +909,26 @@ mod tests {
             })?;
         }
         Ok(())
+
+    #[test]
+    fn test_fee_amm_accepts_iso_currencies() -> eyre::Result<()> {
+        let mut storage = HashMapStorageProvider::new(1);
+        let admin = Address::random();
+        StorageCtx::enter(&mut storage, || {
+            // THBOS: ISO 4217 currencies (e.g. canonical THB) pass the pool currency gate.
+            let mut path_usd = TIP20Setup::path_usd(admin).apply()?;
+            path_usd.set_currency(
+                admin,
+                ITIP20::setCurrencyCall {
+                    newCurrency: "THB".to_string(),
+                },
+            )?;
+            let thb_token = TIP20Setup::create("BahtToken", "THB", admin)
+                .currency("THB")
+                .apply()?;
+            validate_fee_currency(thb_token.address())?;
+            Ok(())
+        })
     }
 
     #[test]
