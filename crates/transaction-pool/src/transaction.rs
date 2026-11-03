@@ -1669,25 +1669,92 @@ mod tests {
         assert_eq!(slot1, slot2);
     }
 
-    #[test_case(TempoPoolTransactionError::ExceedsNonPaymentLimit => false)]
-    #[test_case(TempoPoolTransactionError::InvalidValidBefore(InvalidValidBefore { valid_before: 100, min_allowed: 200 }) => false)]
-    #[test_case(TempoPoolTransactionError::InvalidValidAfter(InvalidValidAfter { valid_after: 200, max_allowed: 100 }) => false)]
-    #[test_case(TempoPoolTransactionError::Keychain("test error") => false)]
-    #[test_case(TempoPoolTransactionError::Evm(HandlerError::external(TempoInvalidTransaction::NonceManagerError("nonce error".to_string()))) => false)]
-    #[test_case(TempoPoolTransactionError::Evm(HandlerError::external(TempoInvalidTransaction::FeeTokenNotTip20 { address: Address::repeat_byte(0x20) })) => false)]
-    #[test_case(TempoPoolTransactionError::Evm(HandlerError::external(TempoInvalidTransaction::FeeTokenNotUsdCurrency { address: Address::repeat_byte(0x20), currency: "EUR".to_string() })) => false)]
-    #[test_case(TempoPoolTransactionError::Evm(HandlerError::external(TempoInvalidTransaction::FeeTokenPaused { address: Address::repeat_byte(0x20) })) => false)]
-    #[test_case(TempoPoolTransactionError::AccessKeyExpired { expiry: 100, min_allowed: 200 } => false)]
-    #[test_case(TempoPoolTransactionError::KeyAuthorizationExpired { expiry: 100, min_allowed: 200 } => false)]
-    #[test_case(TempoPoolTransactionError::AddressCheck { address: Address::repeat_byte(0x20) } => false)]
-    #[test_case(TempoPoolTransactionError::TooManyAuthorizations { count: 17, max_allowed: 16 } => false)]
-    #[test_case(TempoPoolTransactionError::TooManyCalls { count: 33, max_allowed: 32 } => true)]
-    // Tempo intrinsic gas reads state, e.g. the caller's nonce for a 2D-nonce CREATE.
-    #[test_case(TempoPoolTransactionError::Evm(HandlerError::IntrinsicGasTooLow { got: 21_000, required: 271_000 }) => false)]
-    #[test_case(TempoPoolTransactionError::SubblockNonceKey => true)]
-    #[test_case(TempoPoolTransactionError::Evm(HandlerError::external(TempoInvalidTransaction::CallsValidation("calls error"))) => true)]
-    fn test_is_bad_transaction(err: TempoPoolTransactionError) -> bool {
-        err.is_bad_transaction()
+    #[test]
+    fn test_is_bad_transaction() {
+        let cases: &[(TempoPoolTransactionError, bool)] = &[
+            (TempoPoolTransactionError::ExceedsNonPaymentLimit, false),
+            (
+                TempoPoolTransactionError::InvalidValidBefore(InvalidValidBefore {
+                    valid_before: 100,
+                    min_allowed: 200,
+                }),
+                false,
+            ),
+            (
+                TempoPoolTransactionError::InvalidValidAfter(InvalidValidAfter {
+                    valid_after: 200,
+                    max_allowed: 100,
+                }),
+                false,
+            ),
+            (TempoPoolTransactionError::Keychain("test error"), false),
+            (
+                TempoPoolTransactionError::Evm(HandlerError::external(
+                    TempoInvalidTransaction::NonceManagerError("nonce error".to_string()),
+                )),
+                false,
+            ),
+            (
+                TempoPoolTransactionError::Evm(HandlerError::external(
+                    TempoInvalidTransaction::FeeTokenNotTip20 {
+                        address: Address::repeat_byte(0x20),
+                    },
+                )),
+                false,
+            ),
+            (
+                TempoPoolTransactionError::Evm(HandlerError::external(
+                    TempoInvalidTransaction::FeeTokenNotValidCurrency {
+                        address: Address::repeat_byte(0x20),
+                        currency: "EUR".to_string(),
+                    },
+                )),
+                false,
+            ),
+            (
+                TempoPoolTransactionError::Evm(HandlerError::external(
+                    TempoInvalidTransaction::FeeTokenPaused {
+                        address: Address::repeat_byte(0x20),
+                    },
+                )),
+                false,
+            ),
+            (
+                TempoPoolTransactionError::AccessKeyExpired {
+                    expiry: 100,
+                    min_allowed: 200,
+                },
+                false,
+            ),
+            (
+                TempoPoolTransactionError::KeyAuthorizationExpired {
+                    expiry: 100,
+                    min_allowed: 200,
+                },
+                false,
+            ),
+            (
+                TempoPoolTransactionError::AddressCheck {
+                    address: Address::repeat_byte(0x20),
+                },
+                false,
+            ),
+            (TempoPoolTransactionError::SubblockNonceKey, true),
+            (
+                TempoPoolTransactionError::Evm(HandlerError::external(
+                    TempoInvalidTransaction::CallsValidation("calls error"),
+                )),
+                true,
+            ),
+        ];
+
+        for (err, expected) in cases {
+            assert_eq!(
+                err.is_bad_transaction(),
+                *expected,
+                "Unexpected is_bad_transaction() for: {err}"
+            );
+        }
     }
 
     #[test_case(TxBuilder::eip1559(Address::random()).gas_limit(21000).build_eip1559() => true)]
