@@ -909,6 +909,7 @@ mod tests {
             })?;
         }
         Ok(())
+    }
 
     #[test]
     fn test_fee_amm_accepts_iso_currencies() -> eyre::Result<()> {

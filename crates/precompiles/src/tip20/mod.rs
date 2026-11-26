@@ -2974,11 +2974,6 @@ pub(crate) mod tests {
             let usd_token = TIP20Setup::create("USD Token", "USDT", admin)
                 .apply()?
                 .address;
-            let non_usd_token = TIP20Setup::create("Token 1", "TK1", admin)
-                .currency(random_currency())
-                .apply()?
-                .address;
-
             for (case, token, new_quote_token) in [
                 ("non-TIP20 address", usd_token, non_tip20),
                 (
@@ -2986,8 +2981,11 @@ pub(crate) mod tests {
                     usd_token,
                     address!("20C0000000000000000000000000000000000999"),
                 ),
-                ("non-USD quote for a USD token", usd_token, non_usd_token),
                 (
+                    // THBOS: only THB-claiming tokens are quote-restricted (see
+                    // test_new_invalid_quote_token) — a USD-claiming token may quote any
+                    // deployed TIP-20, so the upstream "non-USD quote for a USD token"
+                    // case does not apply here.
                     "pathUSD cannot update its quote token",
                     PATH_USD_ADDRESS,
                     usd_token,
