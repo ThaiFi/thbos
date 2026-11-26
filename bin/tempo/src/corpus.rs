@@ -58,16 +58,21 @@ pub struct FillCommand {
     #[command(flatten)]
     env: EnvironmentArgs<TempoChainSpecParser>,
     /// First block of a new corpus (genesis is context, not a captured block); an existing
-    /// corpus must start here.
+    /// corpus must start here, unless `--overwrite` is set.
     #[arg(long, default_value = "1")]
     from: u64,
     /// Exclusive end, clamped to the available head; defaults to the head.
     #[arg(long)]
     to: Option<u64>,
+    /// Recapture an existing corpus from `--from` on, overwriting the blocks it already
+    /// published from there. `--from` must be within the published range, and the fill must
+    /// reach the published tip.
+    #[arg(long)]
+    overwrite: bool,
     /// Destination s3://bucket/prefix. Existing incompatible data is rejected.
     #[arg(long)]
     corpus: String,
-    /// Optional S3-compatible endpoint. Credentials use the standard AWS chain.
+    /// Optional S3-compatible endpoint. Credentials come from AWS env vars, web identity, ECS or IMDS.
     #[arg(long)]
     s3_endpoint: Option<String>,
     /// Re-read and fully replay published records instead of checking metadata only.
@@ -88,6 +93,7 @@ impl FillCommand {
         let args = fill::FillArgs {
             from: self.from,
             to: self.to,
+            overwrite: self.overwrite,
             verify_existing: self.verify_existing,
             workers: workers(self.workers),
         };
@@ -118,7 +124,7 @@ pub struct ReplayCommand {
     /// Source s3://bucket/prefix.
     #[arg(long)]
     corpus: String,
-    /// Optional S3-compatible endpoint. Credentials use the standard AWS chain.
+    /// Optional S3-compatible endpoint. Credentials come from AWS env vars, web identity, ECS or IMDS.
     #[arg(long)]
     s3_endpoint: Option<String>,
     /// First block; defaults to the corpus start.
@@ -207,7 +213,7 @@ pub struct GcCommand {
     /// Corpus s3://bucket/prefix or file:///directory; must be complete.
     #[arg(long)]
     corpus: String,
-    /// Optional S3-compatible endpoint. Credentials use the standard AWS chain.
+    /// Optional S3-compatible endpoint. Credentials come from AWS env vars, web identity, ECS or IMDS.
     #[arg(long)]
     s3_endpoint: Option<String>,
     /// Take over a corpus an interrupted gc left marked as collecting. Only when no gc is
