@@ -4,12 +4,13 @@
 //! including persistent (SLOAD/SSTORE) and transient (TLOAD/TSTORE) operations.
 
 pub mod actions;
-pub use actions::{StorageAction, StorageActions};
+pub use actions::{FeeHook, StorageAction, StorageActions};
 
 pub mod evm;
 pub use evm::SstoreTransitionFlags;
 pub mod hashmap;
 
+pub mod slot_keys;
 pub mod thread_local;
 use alloy::primitives::keccak256;
 pub use thread_local::{CheckpointGuard, StorageCtx};
