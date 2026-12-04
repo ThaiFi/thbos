@@ -551,6 +551,41 @@ mod tests {
         }
     }
 
+    /// `tc01Time` and `tc01Outcome` live at the top level of `config`, like every other
+    /// THBOS/Tempo field there, and are both required to schedule a recovery.
+    #[test]
+    fn tc01_recovery_is_read_from_the_top_level_of_genesis_config() {
+        let mut genesis: serde_json::Value =
+            serde_json::from_str(include_str!("./genesis/dev.json")).unwrap();
+        let config = genesis.get_mut("config").unwrap().as_object_mut().unwrap();
+        assert!(
+            config
+                .insert("tc01Time".into(), serde_json::json!(0))
+                .is_none()
+        );
+        assert!(
+            config
+                .insert("tc01Outcome".into(), serde_json::json!("0x0102"))
+                .is_none()
+        );
+        let chainspec =
+            super::TempoChainSpec::from_genesis(serde_json::from_value(genesis.clone()).unwrap());
+        assert_eq!(
+            chainspec.tc01(),
+            Some((0, &alloy_primitives::Bytes::from_static(&[1, 2]))),
+        );
+
+        // A schedule needs both fields, and an untouched genesis carries neither.
+        let config = genesis.get_mut("config").unwrap().as_object_mut().unwrap();
+        config.remove("tc01Outcome");
+        let time_only =
+            super::TempoChainSpec::from_genesis(serde_json::from_value(genesis).unwrap());
+        assert!(time_only.tc01().is_none());
+
+        let dev: Genesis = serde_json::from_str(include_str!("./genesis/dev.json")).unwrap();
+        assert!(super::TempoChainSpec::from_genesis(dev).tc01().is_none());
+    }
+
     #[test]
     #[cfg(feature = "cli")]
     fn can_load_testnet() {

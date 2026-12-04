@@ -21,6 +21,7 @@ pub(crate) mod network_identity;
 pub(crate) mod peer_manager;
 pub(crate) mod startup;
 pub mod storage;
+pub(crate) mod tc01;
 #[cfg(test)]
 pub(crate) mod test_utils;
 pub(crate) mod utils;

@@ -19,6 +19,7 @@ use tempo_chainspec::NetworkIdentity;
 use tempo_dkg_onchain_artifacts::OnchainDkgOutcome;
 use tempo_evm::consensus::validate_body_against_header;
 use tempo_node::rpc::consensus::CertifiedBlock;
+use tracing::info;
 
 use crate::{config::NAMESPACE, consensus::Digest, epoch::SchemeProvider};
 
@@ -93,7 +94,26 @@ impl FinalizationVerifier {
         &self,
         extra_data: &[u8],
     ) -> Result<OnchainDkgOutcome, commonware_codec::Error> {
-        let outcome = OnchainDkgOutcome::read(&mut commonware_codec::Copying(extra_data))?;
+        let mut outcome = OnchainDkgOutcome::read(&mut commonware_codec::Copying(extra_data))?;
+
+        // THBOS TC01: an outcome that predates the takeover of the epoch it describes
+        // is replaced by the TC01 outcome, so certificates of that epoch are verified
+        // against TC01 from here on.
+        if let Some(tc01) = self
+            .scheme_provider
+            .tc01()
+            .filter(|tc01| tc01.supersedes(&outcome))
+        {
+            let rebased = tc01.rebased(outcome.epoch());
+            info!(
+                epoch = %rebased.epoch(),
+                committee = ?rebased.players(),
+                replaced = ?outcome.players(),
+                "TC01 recovery active; overriding the on-chain DKG outcome",
+            );
+            outcome = rebased;
+        }
+
         self.scheme_provider.register(
             outcome.epoch(),
             Scheme::certificate_verifier(NAMESPACE, *outcome.network_identity()),

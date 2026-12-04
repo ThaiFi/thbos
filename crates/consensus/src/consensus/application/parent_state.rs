@@ -94,6 +94,12 @@ impl TempoParentState {
         ret
     )]
     fn next_full_dkg_epoch(&self, parent: &Block) -> eyre::Result<u64> {
+        // THBOS TC01: a full DKG would give the chain an identity other than the one
+        // TC01 installs, which is indistinguishable from an outcome that predates the
+        // takeover. While a recovery is configured, ceremonies stay reshares.
+        if crate::tc01::Tc01::from_chain_spec(&self.node.chain_spec())?.is_some() {
+            return Ok(u64::MAX);
+        }
         self.read_validator_config(parent, |config| {
             config
                 .get_next_network_identity_rotation_epoch()

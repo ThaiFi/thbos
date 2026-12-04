@@ -154,6 +154,9 @@ pub(crate) struct Actor<
     /// Queue of finalized blocks if marshal is configured to send out multiple
     /// blocks at a time.
     pending_finalized_blocks: FuturesOrdered<Ready<(Span, Digested<Block>, Exact)>>,
+
+    /// The THBOS TC01 emergency validator override, if one is active.
+    tc01: Option<crate::tc01::Tc01>,
 }
 
 impl<TContext, TBlocker, TExecutionLayer, TMarshal>
@@ -176,6 +179,8 @@ where
             .partition_prefix(&config.partition_prefix)
             .init_unverified(context.child("state"))
             .await?;
+
+        let tc01 = config.scheme_provider.tc01().cloned();
 
         // Authenticate with the original persisted identity before healing can
         // replace stale state with an outcome supplied by the snapshot.
@@ -203,6 +208,7 @@ where
             mailbox,
             metrics,
             pending_finalized_blocks: FuturesOrdered::new(),
+            tc01,
         })
     }
 
@@ -592,7 +598,21 @@ where
                 .epoch_strategy
                 .containing(self.config.last_finalized_height.next())
                 .expect("epoch strategy is covering all heights");
-            if state.epoch < epoch_info.epoch() {
+            // THBOS TC01: a state for the current epoch that is still bound to the
+            // committee TC01 replaces is stale too. TC01 never rotates the identity
+            // while it is configured, so a state carrying it is always current.
+            let superseded = self
+                .tc01
+                .as_ref()
+                .is_some_and(|tc01| tc01.supersedes_identity(state.output.public().public()));
+            if superseded && state.epoch >= epoch_info.epoch() {
+                warn!(
+                    epoch = %state.epoch,
+                    "persisted DKG state is bound to the committee that TC01 replaces; \
+                     resetting DKG initial state",
+                );
+                share_candidate = state.share.clone();
+            } else if state.epoch < epoch_info.epoch() {
                 warn!(
                     "latest DKG state is for `{}`, but the next block will be \
                     for epoch `{}`. Resetting DKG initial state",
@@ -1455,42 +1475,33 @@ where
             outcome from last boundary height"
         );
 
+        // The boundary header is not checked against the finalized floor's
+        // certificate, so an outcome for a later epoch could otherwise persist
+        // a future identity that startup then trusts over the configured one.
+        let mut onchain_outcome = read_outcome_from_boundary(
+            &self.config.execution_node,
+            &self.config.marshal,
+            latest_boundary,
+            outcome_epoch,
+        )
+        .await?;
+
         // THBOS TC01 (ThaiFi): emergency validator override for chains whose
-        // validator key was lost. When the chain spec schedules a TC01
-        // recovery and its activation time has passed, the on-chain outcome
-        // (bound to the lost key's polynomial) is ignored in favor of the
-        // outcome carried by the chain spec, rebased onto the forked chain's
-        // current epoch.
-        let mut tc01_active = false;
-        let onchain_outcome = if let Some((activation_time, outcome_bytes)) =
-            self.config.execution_node.chain_spec().tc01()
-            && std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .is_ok_and(|elapsed| elapsed.as_secs() >= activation_time)
+        // validator key was lost. An outcome that predates the takeover of this
+        // epoch is replaced by the one carried by the chain spec, rebased onto
+        // the forked chain's current epoch.
+        if let Some(tc01) = &self.tc01
+            && tc01.supersedes(&onchain_outcome)
         {
-            let outcome = OnchainDkgOutcome::read(&mut commonware_codec::Copying(
-                outcome_bytes.as_ref(),
-            ))
-            .wrap_err("failed to decode the TC01 recovery outcome")?;
+            let rebased = tc01.rebased(outcome_epoch);
             info!(
                 outcome_epoch = %outcome_epoch,
-                committee = ?outcome.output.players(),
-                "TC01 recovery active; overriding the on-chain DKG outcome"
+                committee = ?rebased.players(),
+                replaced = ?onchain_outcome.players(),
+                "TC01 recovery active; overriding the on-chain DKG outcome",
             );
-            tc01_active = true;
-            outcome
-        } else {
-            // The boundary header is not checked against the finalized floor's
-            // certificate, so an outcome for a later epoch could otherwise persist
-            // a future identity that startup then trusts over the configured one.
-            read_outcome_from_boundary(
-                &self.config.execution_node,
-                &self.config.marshal,
-                latest_boundary,
-                outcome_epoch,
-            )
-            .await?
-        };
+            onchain_outcome = rebased;
+        }
 
         crate::startup::ensure_outcome_within_tip_epoch(
             onchain_outcome.epoch(),
@@ -1528,11 +1539,7 @@ where
         }
 
         let mut state = State {
-            epoch: if tc01_active {
-                outcome_epoch
-            } else {
-                onchain_outcome.epoch()
-            },
+            epoch: onchain_outcome.epoch(),
             seed: Summary::random(&mut self.context),
             output: onchain_outcome.output.clone(),
             share: state::ShareState::Plaintext(share),

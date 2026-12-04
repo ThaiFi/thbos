@@ -150,7 +150,18 @@ where
             storage::BUFFER_POOL_CAPACITY,
         );
 
-        let scheme_provider = SchemeProvider::new();
+        // THBOS TC01: the emergency validator override, if the chain spec schedules one that is
+        // already active. It travels inside the scheme provider so that every actor resolving a
+        // network identity agrees on the epochs TC01 governs.
+        let tc01 = crate::tc01::Tc01::from_chain_spec(&execution_node.chain_spec())?;
+        if let Some(tc01) = &tc01 {
+            info!(
+                identity = %tc01.identity(),
+                "TC01 validator override is active; the on-chain DKG outcome of the current \
+                 epoch is replaced by the one carried by the chain spec",
+            );
+        }
+        let scheme_provider = SchemeProvider::with_tc01(tc01);
 
         // The executor acknowledges finalized blocks only once the execution
         // layer durably persisted them, which reth does in batches. Reth holds

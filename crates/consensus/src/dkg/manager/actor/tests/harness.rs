@@ -14,6 +14,7 @@ use std::{
 use crate::{
     epoch::SchemeProvider,
     gossip::Certificate,
+    tc01::Tc01,
     test_utils::{dkg_fixture, make_certificate},
 };
 use alloy_consensus::{Header, Sealable as _};
@@ -100,6 +101,7 @@ pub(super) struct HarnessBuilder {
     initial_state: InitialState,
     network_identity: Option<NetworkIdentity>,
     finalized_tip: Option<(Height, Certificate)>,
+    tc01: Option<Tc01>,
     execution: StubExecutionProvider,
     marshal: StubMarshal,
     epoch_manager: StubEpochManager,
@@ -151,6 +153,12 @@ impl HarnessBuilder {
 
     pub(super) fn network(mut self, network: TestNetwork) -> Self {
         self.network = Some(network);
+        self
+    }
+
+    /// Activates a THBOS TC01 recovery that installs the committee of `outcome`.
+    pub(super) fn tc01(mut self, outcome: OnchainDkgOutcome) -> Self {
+        self.tc01 = Some(Tc01::new(outcome));
         self
     }
 
@@ -232,7 +240,7 @@ impl HarnessBuilder {
             execution: self.execution,
             marshal: self.marshal,
             epoch_manager: self.epoch_manager,
-            scheme_provider: SchemeProvider::new(),
+            scheme_provider: SchemeProvider::with_tc01(self.tc01),
             blocker: RecordingBlocker::default(),
         }
     }
@@ -249,6 +257,7 @@ impl Harness {
             initial_state: InitialState::None,
             network_identity: None,
             finalized_tip: None,
+            tc01: None,
             execution: StubExecutionProvider::default(),
             marshal: StubMarshal::default(),
             epoch_manager: StubEpochManager::default(),

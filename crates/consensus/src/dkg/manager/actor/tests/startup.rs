@@ -506,3 +506,123 @@ fn historical_tip_bounds_the_startup_epoch() {
         assert!(harness.scheme_provider.scheme(Epoch::new(5)).is_none());
     });
 }
+
+fn tc01_from(fixture: &DkgFixture) -> crate::tc01::Tc01 {
+    crate::tc01::Tc01::new(fixture.outcome.clone())
+}
+
+#[test]
+fn tc01_takes_over_the_epoch_of_a_tip_certified_by_the_replaced_committee() {
+    Runner::default().start(|mut context| async move {
+        let replaced = dkg_fixture(&mut context, Epoch::new(1));
+        let tc01 = dkg_fixture(&mut context, Epoch::new(0));
+        let replaced_tip = tip(&replaced, 3);
+        for (name, state) in [
+            ("without persisted state", None),
+            (
+                "with the replaced committee persisted",
+                Some(identity(&replaced)),
+            ),
+        ] {
+            let provider = SchemeProvider::with_tc01(Some(tc01_from(&tc01)));
+            let trusted = verify_finalized_tip(
+                &mut context,
+                &identity(&replaced),
+                state.as_ref(),
+                Some((replaced_tip.0, &replaced_tip.1)),
+                Height::zero(),
+                &provider,
+            )
+            .unwrap();
+            assert_eq!(trusted.identity, *tc01.outcome.network_identity(), "{name}");
+            assert_eq!(trusted.from_epoch, 3, "{name}");
+            // The replaced committee cannot be installed for the tip's epoch anymore.
+            assert_eq!(
+                provider.scheme(Epoch::new(3)).unwrap().identity(),
+                tc01.outcome.network_identity(),
+                "{name}"
+            );
+            assert!(provider.scheme(Epoch::new(4)).is_none(), "{name}");
+        }
+    });
+}
+
+#[test]
+fn tc01_keeps_its_own_state_and_rejects_only_tips_it_cannot_explain() {
+    Runner::default().start(|mut context| async move {
+        let replaced = dkg_fixture(&mut context, Epoch::new(1));
+        let tc01 = dkg_fixture(&mut context, Epoch::new(3));
+        let adopted = identity(&tc01);
+        for (name, tip, accepted) in [
+            ("tip certified by TC01", tip(&tc01, 3), true),
+            (
+                "tip certified by TC01 in a later epoch",
+                tip(&tc01, 4),
+                true,
+            ),
+            (
+                "pre-takeover tip in the takeover epoch",
+                tip(&replaced, 3),
+                true,
+            ),
+            (
+                "tip certified by the replaced committee in a later epoch",
+                tip(&replaced, 4),
+                false,
+            ),
+        ] {
+            let provider = SchemeProvider::with_tc01(Some(tc01_from(&tc01)));
+            let result = verify_finalized_tip(
+                &mut context,
+                &identity(&replaced),
+                Some(&adopted),
+                Some((tip.0, &tip.1)),
+                Height::zero(),
+                &provider,
+            );
+            assert_eq!(result.is_ok(), accepted, "{name}: {result:?}");
+            if accepted {
+                assert_eq!(
+                    provider
+                        .scheme(tip.1.proposal.round.epoch())
+                        .unwrap()
+                        .identity(),
+                    tc01.outcome.network_identity(),
+                    "{name}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn tc01_replaces_a_persisted_state_bound_to_the_replaced_committee() {
+    Runner::default().start(|mut context| async move {
+        let replaced = dkg_fixture(&mut context, Epoch::new(2));
+        let tc01 = dkg_fixture(&mut context, Epoch::new(0));
+        let mut harness = Harness::builder(context.child("test"), "tc01_takeover")
+            // Current for the floor's epoch, but still bound to the replaced committee.
+            .initial_state(persisted(&replaced, &mut context))
+            .finalized_floor(Height::new(19))
+            .startup(identity(&replaced), Some(tip(&replaced, 2)))
+            .tc01(tc01.outcome.clone())
+            .build()
+            .await;
+        harness.start().await;
+        harness.stop().await;
+
+        // The takeover is rebased onto the epoch of the finalized floor.
+        let current = harness.storage().current();
+        assert_eq!(current.epoch, Epoch::new(2));
+        assert_eq!(current.output, tc01.outcome.output);
+        assert_eq!(current.players, tc01.outcome.next_players);
+        assert_eq!(
+            harness
+                .scheme_provider
+                .scheme(Epoch::new(2))
+                .unwrap()
+                .identity(),
+            tc01.outcome.network_identity(),
+        );
+    });
+}

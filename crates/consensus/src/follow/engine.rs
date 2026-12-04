@@ -96,7 +96,10 @@ impl<TUpstream> Config<TUpstream> {
     where
         TContext: Clock + Rng + CryptoRng + Metrics + Pacer + Spawner + Storage + Send + 'static,
     {
-        let scheme_provider = SchemeProvider::new();
+        // THBOS TC01 travels inside the scheme provider, as it does for the consensus engine.
+        let scheme_provider = SchemeProvider::with_tc01(crate::tc01::Tc01::from_chain_spec(
+            &self.execution_node.chain_spec(),
+        )?);
         // Pin the binary's identity before marshal or any actor registers an epoch scheme.
         scheme_provider.register(
             Epoch::new(self.network_identity.from_epoch),

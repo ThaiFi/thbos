@@ -415,6 +415,37 @@ pub(crate) mod marshal {
             onchain_outcome.sharing().clone(),
         );
 
+        // THBOS TC01: the outcome stored at the boundary predates the takeover
+        // of this epoch. The floor was certified either by the replaced
+        // committee (first start after the takeover) or by TC01 itself (restart
+        // after it produced blocks). Either way the epoch is governed by TC01
+        // from this startup on.
+        if let Some(tc01) = scheme_provider
+            .tc01()
+            .filter(|tc01| tc01.supersedes(&onchain_outcome))
+        {
+            let tc01_scheme = tc01.verifier();
+            if finalization.verify(context, &scheme, &Sequential) {
+                info!(
+                    %epoch,
+                    "TC01 recovery active; the finalized floor was certified by the replaced \
+                     committee"
+                );
+            } else {
+                ensure!(
+                    finalization.verify(context, &tc01_scheme, &Sequential),
+                    "finalized floor failed verification against both the on-chain DKG outcome \
+                     and the TC01 outcome"
+                );
+                info!(
+                    %epoch,
+                    "TC01 recovery active; the finalized floor was certified by the TC01 committee"
+                );
+            }
+            scheme_provider.register(epoch, tc01_scheme);
+            return Ok(());
+        }
+
         ensure!(
             finalization.verify(context, &scheme, &Sequential),
             "finalized floor failed verification"

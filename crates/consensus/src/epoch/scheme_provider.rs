@@ -11,24 +11,49 @@ use commonware_cryptography::{
     certificate::{Provider, Scoped},
     ed25519::PublicKey,
 };
+
+use crate::tc01::Tc01;
+
 #[derive(Clone)]
 #[expect(clippy::type_complexity)]
 pub(crate) struct SchemeProvider {
-    inner: Arc<Mutex<HashMap<Epoch, Arc<Scheme<PublicKey, MinSig>>>>>,
+    inner: Arc<SchemeProviderInner>,
+}
+
+struct SchemeProviderInner {
+    schemes: Mutex<HashMap<Epoch, Arc<Scheme<PublicKey, MinSig>>>>,
+
+    /// The THBOS TC01 emergency validator override, if the chain spec schedules
+    /// one that is already active. Every actor that resolves a network identity
+    /// consults it through the provider, so they all agree on which epochs
+    /// TC01 governs.
+    tc01: Option<Tc01>,
 }
 
 impl SchemeProvider {
     pub(crate) fn new() -> Self {
+        Self::with_tc01(None)
+    }
+
+    pub(crate) fn with_tc01(tc01: Option<Tc01>) -> Self {
         Self {
-            inner: Default::default(),
+            inner: Arc::new(SchemeProviderInner {
+                schemes: Mutex::default(),
+                tc01,
+            }),
         }
+    }
+
+    /// The active TC01 recovery, if the chain spec schedules one.
+    pub(crate) fn tc01(&self) -> Option<&Tc01> {
+        self.inner.tc01.as_ref()
     }
 
     /// Replace an epoch's scheme only if its network identity is unchanged.
     ///
     /// Panics if the epoch already has a scheme with a different network identity.
     pub(crate) fn register(&self, epoch: Epoch, scheme: Scheme<PublicKey, MinSig>) -> bool {
-        let mut schemes = self.inner.lock().unwrap();
+        let mut schemes = self.inner.schemes.lock().unwrap();
         if let Some(existing) = schemes.get(&epoch) {
             assert_eq!(
                 existing.identity(),
@@ -43,7 +68,7 @@ impl SchemeProvider {
     }
 
     pub(crate) fn delete(&self, epoch: &Epoch) -> bool {
-        self.inner.lock().unwrap().remove(epoch).is_some()
+        self.inner.schemes.lock().unwrap().remove(epoch).is_some()
     }
 }
 
@@ -53,6 +78,7 @@ impl Provider for SchemeProvider {
 
     fn scoped(&self, scope: Self::Scope) -> Option<Scoped<Self::Scheme>> {
         self.inner
+            .schemes
             .lock()
             .unwrap()
             .get(&scope)
