@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, hash_map::Entry},
+    net::SocketAddr,
     num::NonZeroU32,
     pin::Pin,
     sync::Arc,
@@ -29,6 +30,18 @@ use crate::{
     utils::public_key_to_b256,
     validators::{DecodedValidatorV2, ExecutionNode, read_validator_config_at_block_hash},
 };
+
+/// A peer address that never resolves, for THBOS TC01 committee members the
+/// validator config does not describe yet. A sole validator does not rely on
+/// dialing its peers (the recovery produced blocks while the peer set held
+/// unreachable validators), so the placeholder is inert until the on-chain
+/// handover registers the committee.
+fn placeholder_peer_address() -> Address {
+    Address::Asymmetric {
+        ingress: commonware_p2p::Ingress::Socket(SocketAddr::from(([0, 0, 0, 0], 0))),
+        egress: SocketAddr::from(([0, 0, 0, 0], 0)),
+    }
+}
 
 /// The interval on which peer sets are refreshed during normal operation.
 const HEARTBEAT_UPDATE_INTERVAL: Duration = Duration::from_secs(30);
@@ -188,7 +201,14 @@ where
             format!("boundary block at `{latest_boundary}` did not contain a valid DKG outcome")
         })?;
 
+        // THBOS TC01: committee members of the recovery are absent from the
+        // validator config until the on-chain handover; resolve them anyway.
+        let tc01_players = crate::tc01::Tc01::from_chain_spec(&self.execution_node.chain_spec())
+            .ok()
+            .flatten()
+            .map(|tc01| tc01.committee().clone());
         let peers = PeersBuilder::with_dkg_outcome(&onchain_outcome)
+            .with_tc01_players(tc01_players)
             .resolve_at_hash(self.execution_node.as_ref(), finalized.digest.0)
             .wrap_err("failed reading peer set from execution layer")?;
 
@@ -300,6 +320,10 @@ impl From<Peers> for AddressableTrackedPeers<PublicKey> {
 struct PeersBuilder {
     primary: ordered::Set<PublicKey>,
     secondary: ordered::Set<PublicKey>,
+    /// THBOS TC01: the committee members the recovery installs. The validator
+    /// config does not describe them until the on-chain handover, so resolving
+    /// them falls back to placeholder addresses instead of failing startup.
+    tc01_players: Option<ordered::Set<PublicKey>>,
 }
 
 impl PeersBuilder {
@@ -314,12 +338,25 @@ impl PeersBuilder {
                 .filter(|key| primary.position(key).is_none())
                 .cloned(),
         );
-        Self { primary, secondary }
+        Self {
+            primary,
+            secondary,
+            tc01_players: None,
+        }
+    }
+
+    fn with_tc01_players(mut self, players: Option<ordered::Set<PublicKey>>) -> Self {
+        self.tc01_players = players;
+        self
     }
 
     #[instrument(skip_all, fields(%hash))]
     fn resolve_at_hash(self, node: impl ExecutionNode, hash: B256) -> eyre::Result<Peers> {
-        let Self { primary, secondary } = self;
+        let Self {
+            primary,
+            secondary,
+            tc01_players,
+        } = self;
         let (_, _, (primary, secondary)) = read_validator_config_at_block_hash(
             node,
             hash,
@@ -355,6 +392,11 @@ impl PeersBuilder {
                     historic peers that are still in the peer set but no \
                     longer marked active",
                 );
+                let is_tc01_member = |peer: &PublicKey| {
+                    tc01_players
+                        .as_ref()
+                        .is_some_and(|players| players.position(peer).is_some())
+                };
                 let primary = ordered::Map::from_iter_dedup(primary.into_iter().map(|peer| {
                     active_validators.remove_entry(&peer).unwrap_or_else(|| {
                         let decoded = config
@@ -365,12 +407,23 @@ impl PeersBuilder {
                                 format!(
                                     "failed to read DKG peer `{peer}` from validator config contract"
                                 )
-                            })
-                            .expect(
-                                "invariant: DKG peers must have an entry in the \
-                                smart contract and be well formed",
-                            );
-                        (decoded.public_key().clone(), decoded.to_p2p_address())
+                            });
+                        match decoded {
+                            Ok(decoded) => (decoded.public_key().clone(), decoded.to_p2p_address()),
+                            Err(error) if is_tc01_member(&peer) => {
+                                warn!(
+                                    %peer,
+                                    %error,
+                                    "TC01 recovery active; the committee member is not in the \
+                                    validator config yet; using a placeholder peer address",
+                                );
+                                (peer.clone(), placeholder_peer_address())
+                            }
+                            Err(error) => panic!(
+                                "{error:#}; invariant: DKG peers must have an entry in the \
+                                smart contract and be well formed"
+                            ),
+                        }
                     })
                 }));
 
@@ -384,12 +437,25 @@ impl PeersBuilder {
                                 format!(
                                     "failed to read next DKG peer `{peer}` from validator config contract"
                                 )
-                            })
-                            .expect(
-                                "invariant: next DKG peers must have an entry in the \
-                                smart contract and be well formed",
-                            );
-                        slot.insert_entry(decoded.to_p2p_address());
+                            });
+                        match decoded {
+                            Ok(decoded) => {
+                                slot.insert_entry(decoded.to_p2p_address());
+                            }
+                            Err(error) if is_tc01_member(&peer) => {
+                                warn!(
+                                    %peer,
+                                    %error,
+                                    "TC01 recovery active; the next committee member is not in the \
+                                    validator config yet; using a placeholder peer address",
+                                );
+                                slot.insert_entry(placeholder_peer_address());
+                            }
+                            Err(error) => panic!(
+                                "{error:#}; invariant: next DKG peers must have an entry in the \
+                                smart contract and be well formed"
+                            ),
+                        }
                     }
                 }
 
@@ -442,6 +508,7 @@ mod tests {
         EvmStateProviderBox, StateProvider as _,
         test_utils::{ExtendedAccount, MockEthProvider},
     };
+    use tempo_chainspec::{TempoChainSpec, spec::DEV};
     use tempo_node::evm::{TempoEvm, TempoEvmConfig};
     use tempo_precompiles::{
         storage::{StorageCtx, hashmap::HashMapStorageProvider},
@@ -487,6 +554,10 @@ mod tests {
         fn header_by_number(&self, height: u64) -> eyre::Result<Option<TempoHeader>> {
             self.header_reads.lock().unwrap().push(height);
             Ok(self.headers.get(&height).cloned())
+        }
+
+        fn chain_spec(&self) -> Arc<TempoChainSpec> {
+            DEV.clone()
         }
     }
 
@@ -854,6 +925,34 @@ mod tests {
         assert_peer(&peers.primary, &peer(1));
         assert_no_peer(&peers.secondary, &peer(1));
         assert_peer(&peers.secondary, &peer(2));
+
+        Ok(())
+    }
+
+    #[test]
+    #[should_panic(expected = "invariant: DKG peers must have an entry in the smart contract")]
+    fn resolve_at_hash_panics_for_members_missing_from_the_config() {
+        let execution = execution_with_validators(&[peer(1)]).unwrap();
+        let outcome = dkg_outcome([peer(2).public_key], [peer(1).public_key]).unwrap();
+        let _ =
+            PeersBuilder::with_dkg_outcome(&outcome).resolve_at_hash(&execution, execution.hash);
+    }
+
+    #[test]
+    fn resolve_at_hash_placeholders_tc01_members_missing_from_the_config() -> eyre::Result<()> {
+        let execution = execution_with_validators(&[peer(1)])?;
+        let outcome = dkg_outcome([peer(2).public_key], [peer(1).public_key])?;
+        let peers = PeersBuilder::with_dkg_outcome(&outcome)
+            .with_tc01_players(Some(ordered::Set::try_from_iter([peer(2).public_key])?))
+            .resolve_at_hash(&execution, execution.hash)?;
+
+        assert_eq!(peers.primary.len(), 1);
+        assert_eq!(
+            peers.primary.get_value(&peer(2).public_key),
+            Some(&placeholder_peer_address()),
+        );
+        assert_eq!(peers.secondary.len(), 1);
+        assert_peer(&peers.secondary, &peer(1));
 
         Ok(())
     }

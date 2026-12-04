@@ -22,6 +22,7 @@ use commonware_cryptography::{
     bls12381::primitives::variant::{MinSig, Variant},
     ed25519::PublicKey,
 };
+use commonware_utils::ordered;
 use eyre::WrapErr as _;
 use tempo_chainspec::TempoChainSpec;
 use tempo_dkg_onchain_artifacts::OnchainDkgOutcome;
@@ -69,6 +70,11 @@ impl Tc01 {
     /// Returns whether the DKG output authenticated by `identity` predates the takeover.
     pub(crate) fn supersedes_identity(&self, identity: &<MinSig as Variant>::Public) -> bool {
         identity != &self.identity()
+    }
+
+    /// The committee members TC01 installs.
+    pub(crate) fn committee(&self) -> &ordered::Set<PublicKey> {
+        self.outcome.players()
     }
 
     /// The TC01 outcome, carrying the committee for `epoch`.

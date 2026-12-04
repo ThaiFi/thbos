@@ -95,6 +95,9 @@ where
 /// Execution-layer reads used to discover peers at reported finalized blocks.
 pub(crate) trait ExecutionLayer: ExecutionNode + Send + Sync + 'static {
     fn header_by_number(&self, height: u64) -> eyre::Result<Option<TempoHeader>>;
+
+    /// The chain spec, for reading the THBOS TC01 recovery configuration.
+    fn chain_spec(&self) -> Arc<tempo_chainspec::TempoChainSpec>;
 }
 
 impl ExecutionLayer for TempoFullNode {
@@ -102,5 +105,9 @@ impl ExecutionLayer for TempoFullNode {
         self.provider
             .header_by_number(height)
             .map_err(eyre::Report::new)
+    }
+
+    fn chain_spec(&self) -> Arc<tempo_chainspec::TempoChainSpec> {
+        TempoFullNode::chain_spec(self)
     }
 }
