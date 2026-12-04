@@ -39,11 +39,19 @@
 use std::{collections::BTreeMap, num::NonZeroUsize, time::Duration};
 
 use alloy_consensus::BlockHeader as _;
+use commonware_codec::ReadExt as _;
 use commonware_consensus::{
-    simplex::{self, config::Floor, elector, scheme::bls12381_threshold::vrf::Scheme},
+    marshal,
+    simplex::{
+        self,
+        config::Floor,
+        elector,
+        scheme::bls12381_threshold::vrf::Scheme,
+        types::{Finalization, Finalize},
+    },
     types::{Epoch, EpochDelta, Epocher as _, Height},
 };
-use commonware_cryptography::ed25519::PublicKey;
+use commonware_cryptography::{bls12381::primitives::variant::MinSig, ed25519::PublicKey};
 use commonware_macros::select;
 use commonware_p2p::{
     Blocker, Receiver, Sender,
@@ -60,6 +68,7 @@ use futures::{StreamExt as _, channel::mpsc};
 use rand_core::{CryptoRng, Rng};
 use reth_ethereum::chainspec::EthChainSpec;
 use tempo_chainspec::TempoHardforks as _;
+use tempo_dkg_onchain_artifacts::OnchainDkgOutcome;
 use tempo_primitives::TempoHeader;
 use tracing::{Level, Span, debug, error, error_span, info, instrument, warn, warn_span};
 
@@ -272,6 +281,86 @@ where
             .ok_or_eyre(format!("missing finalized header at height `{height}`"))
     }
 
+    /// Returns the finalization a THBOS TC01 committee starts a taken-over epoch from.
+    ///
+    /// A validator that adopts an epoch has no voter journal for it, so the epoch
+    /// boundary cannot be its floor: the engine would start at the first view and
+    /// build on a parent that finality already passed. Its floor is the latest
+    /// finalized block instead. The certificate stored for that block was issued by
+    /// the replaced committee, so TC01 attests to the same proposal itself. Only a
+    /// node that holds a quorum of the TC01 committee, i.e. a sole validator, can.
+    #[instrument(skip_all, fields(%epoch), err)]
+    async fn tc01_floor(
+        &mut self,
+        epoch: Epoch,
+        boundary_header: &TempoHeader,
+        scheme: &Scheme<PublicKey, MinSig>,
+    ) -> eyre::Result<Option<Finalization<Scheme<PublicKey, MinSig>, Digest>>>
+    where
+        TContext: CryptoRng,
+    {
+        let Some(tc01) = self.config.scheme_provider.tc01() else {
+            return Ok(None);
+        };
+        // Only the epoch whose boundary outcome predates the takeover is taken over.
+        // Later epochs carry TC01's own outcome and start at their boundary like any
+        // other.
+        let onchain = OnchainDkgOutcome::read(&mut commonware_codec::Copying(
+            boundary_header.extra_data().as_ref(),
+        ))
+        .ok();
+        if !onchain.is_some_and(|onchain| tc01.supersedes(&onchain)) {
+            return Ok(None);
+        }
+
+        // An epoch that has not finalized a block of its own yet starts at its boundary.
+        let Some((tip_height, _)) = self
+            .config
+            .marshal
+            .get_info(marshal::Identifier::Latest)
+            .await
+        else {
+            return Ok(None);
+        };
+        if !self
+            .config
+            .epoch_strategy
+            .containing(tip_height)
+            .is_some_and(|info| info.epoch() == epoch)
+        {
+            return Ok(None);
+        }
+        let existing = self
+            .config
+            .marshal
+            .get_finalization(tip_height)
+            .await
+            .ok_or_eyre(format!(
+                "missing finalization certificate for the finalized tip `{tip_height}`"
+            ))?;
+        if existing.verify(&mut *self.context, scheme, &Sequential) {
+            return Ok(Some(existing));
+        }
+
+        let proposal = existing.proposal.clone();
+        let attestation = Finalize::sign(scheme, proposal.clone()).ok_or_eyre(
+            "this node holds no share of the TC01 committee, so it cannot attest to the tip",
+        )?;
+        let finalization = Finalization::from_finalizes(
+            scheme,
+            commonware_utils::non_empty![&attestation],
+            &Sequential,
+        )
+        .ok()
+        .ok_or_eyre("this node's share is not a quorum of the TC01 committee")?;
+        info!(
+            tip = %tip_height,
+            view = %proposal.round.view(),
+            "TC01 recovery active; starting the epoch from the finalized tip, attested by TC01",
+        );
+        Ok(Some(finalization))
+    }
+
     #[instrument(
         parent = &cause,
         skip_all,
@@ -346,7 +435,20 @@ where
                     })?;
 
                 let header = self.get_header(boundary_height).await?;
-                (Floor::Genesis(digest), header.timestamp())
+                let mut floor = Floor::Genesis(digest);
+                // THBOS TC01: an epoch taken over mid-way starts from its finalized
+                // tip rather than from its boundary.
+                match self.tc01_floor(epoch, &header, &scheme).await {
+                    Ok(Some(finalization)) => floor = Floor::Finalized(finalization),
+                    Ok(None) => {}
+                    Err(error) => warn!(
+                        %epoch,
+                        %error,
+                        "could not determine where TC01 starts this epoch; starting it from \
+                         its boundary",
+                    ),
+                }
+                (floor, header.timestamp())
             }
             None => {
                 let chain_spec = self.config.execution_node.chain_spec();
