@@ -1455,16 +1455,42 @@ where
             outcome from last boundary height"
         );
 
-        // The boundary header is not checked against the finalized floor's
-        // certificate, so an outcome for a later epoch could otherwise persist
-        // a future identity that startup then trusts over the configured one.
-        let onchain_outcome = read_outcome_from_boundary(
-            &self.config.execution_node,
-            &self.config.marshal,
-            latest_boundary,
-            outcome_epoch,
-        )
-        .await?;
+        // THBOS TC01 (ThaiFi): emergency validator override for chains whose
+        // validator key was lost. When the chain spec schedules a TC01
+        // recovery and its activation time has passed, the on-chain outcome
+        // (bound to the lost key's polynomial) is ignored in favor of the
+        // outcome carried by the chain spec, rebased onto the forked chain's
+        // current epoch.
+        let mut tc01_active = false;
+        let onchain_outcome = if let Some((activation_time, outcome_bytes)) =
+            self.config.execution_node.chain_spec().tc01()
+            && std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .is_ok_and(|elapsed| elapsed.as_secs() >= activation_time)
+        {
+            let outcome = OnchainDkgOutcome::read(&mut commonware_codec::Copying(
+                outcome_bytes.as_ref(),
+            ))
+            .wrap_err("failed to decode the TC01 recovery outcome")?;
+            info!(
+                outcome_epoch = %outcome_epoch,
+                committee = ?outcome.output.players(),
+                "TC01 recovery active; overriding the on-chain DKG outcome"
+            );
+            tc01_active = true;
+            outcome
+        } else {
+            // The boundary header is not checked against the finalized floor's
+            // certificate, so an outcome for a later epoch could otherwise persist
+            // a future identity that startup then trusts over the configured one.
+            read_outcome_from_boundary(
+                &self.config.execution_node,
+                &self.config.marshal,
+                latest_boundary,
+                outcome_epoch,
+            )
+            .await?
+        };
 
         crate::startup::ensure_outcome_within_tip_epoch(
             onchain_outcome.epoch(),
@@ -1502,7 +1528,11 @@ where
         }
 
         let mut state = State {
-            epoch: onchain_outcome.epoch(),
+            epoch: if tc01_active {
+                outcome_epoch
+            } else {
+                onchain_outcome.epoch()
+            },
             seed: Summary::random(&mut self.context),
             output: onchain_outcome.output.clone(),
             share: state::ShareState::Plaintext(share),

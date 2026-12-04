@@ -7,7 +7,7 @@ use crate::{
 use alloc::{boxed::Box, sync::Arc, vec::Vec};
 use alloy_eips::eip7840::BlobParams;
 use alloy_genesis::Genesis;
-use alloy_primitives::{Address, B256, U256};
+use alloy_primitives::{Address, B256, Bytes, U256};
 use core::num::NonZeroU64;
 use once_cell as _;
 #[cfg(not(feature = "std"))]
@@ -47,6 +47,18 @@ macro_rules! tempo_genesis_info {
                 /// the upstream TIP-1067 values apply.
                 #[serde(skip_serializing_if = "Option::is_none")]
                 thbos_time: Option<u64>,
+                /// THBOS TC01 (ThaiFi testnet recovery): when the wall clock
+                /// passes this timestamp, the DKG manager ignores the on-chain
+                /// DKG outcome and boots with the committee carried in
+                /// `tc01Outcome` instead. `0` activates immediately. This is a
+                /// lost-key recovery tool for private/testnet chains.
+                #[serde(skip_serializing_if = "Option::is_none")]
+                tc01_time: Option<u64>,
+                /// The codec-encoded DKG outcome for the TC01 committee
+                /// (hex-encoded), produced alongside its signing key and share
+                /// by `tempo-xtask generate-genesis`.
+                #[serde(skip_serializing_if = "Option::is_none")]
+                tc01_outcome: Option<Bytes>,
                 $(
                     #[doc = concat!("Activation timestamp for the ", stringify!($variant), " hardfork.")]
                     #[serde(skip_serializing_if = "Option::is_none")]
@@ -92,6 +104,16 @@ impl TempoGenesisInfo {
     /// Returns the THBOS fee-schedule switch timestamp, if scheduled.
     pub const fn thbos_time(&self) -> Option<u64> {
         self.thbos_time
+    }
+
+    /// Returns the TC01 recovery activation timestamp, if scheduled.
+    pub const fn tc01_time(&self) -> Option<u64> {
+        self.tc01_time
+    }
+
+    /// Returns the raw TC01 committee DKG outcome, if configured.
+    pub const fn tc01_outcome(&self) -> Option<&Bytes> {
+        self.tc01_outcome.as_ref()
     }
 }
 
@@ -188,6 +210,16 @@ impl TempoChainSpec {
 
     /// Returns whether the THBOS base-fee schedule is active at `timestamp`.
     ///
+    /// THBOS TC01 (ThaiFi testnet recovery): the emergency validator
+    /// override. Returns `(activation_timestamp, encoded_dkg_outcome)` when
+    /// the genesis schedules one.
+    pub fn tc01(&self) -> Option<(u64, &Bytes)> {
+        match (self.info.tc01_time(), self.info.tc01_outcome()) {
+            (Some(time), Some(outcome)) => Some((time, outcome)),
+            _ => None,
+        }
+    }
+
     /// THBOS (ThaiFi): scheduled via the optional `thbosTime` genesis config field.
     /// Until it activates, the upstream TIP-1067 floor/cap apply so that blocks
     /// produced before the switch validate unchanged.
