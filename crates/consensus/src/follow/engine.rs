@@ -97,13 +97,17 @@ impl<TUpstream> Config<TUpstream> {
         TContext: Clock + Rng + CryptoRng + Metrics + Pacer + Spawner + Storage + Send + 'static,
     {
         // THBOS TC01 travels inside the scheme provider, as it does for the consensus engine.
-        let scheme_provider = SchemeProvider::with_tc01(crate::tc01::Tc01::from_chain_spec(
-            &self.execution_node.chain_spec(),
-        )?);
+        let tc01 = crate::tc01::Tc01::from_chain_spec(&self.execution_node.chain_spec())?;
+        let scheme_provider = SchemeProvider::with_tc01(tc01.clone());
         // Pin the binary's identity before marshal or any actor registers an epoch scheme.
+        // THBOS TC01: pin the recovery's identity — every scheme registered afterwards
+        // (including TC01 at the configured epoch) carries it while the recovery is active.
+        let pinned_identity = tc01
+            .map(|tc01| tc01.identity())
+            .unwrap_or(self.network_identity.identity);
         scheme_provider.register(
             Epoch::new(self.network_identity.from_epoch),
-            Scheme::certificate_verifier(crate::config::NAMESPACE, self.network_identity.identity),
+            Scheme::certificate_verifier(crate::config::NAMESPACE, pinned_identity),
         );
 
         let page_cache_ref = CacheRef::new(
